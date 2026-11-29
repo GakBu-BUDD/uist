@@ -171,12 +171,15 @@ def get_engine():
         )
         logger.info("storage: sqlite backend at %s (WAL on)", url)
     else:
+        # 关键优化：防止 Supabase 连接池耗尽 (EMAXCONNSESSION)
         _ENGINE = create_engine(
             url,
-            pool_pre_ping=True,
-            pool_recycle=1800,
-            pool_size=10,
-            max_overflow=20,
+            pool_pre_ping=True,      # 每次借出前先 ping 一下，剔除死连接
+            pool_recycle=300,        # 5分钟回收一次，避免长连接占名额
+            pool_size=3,             # 核心连接池限制为 3
+            max_overflow=2,          # 溢出允许额外 2 个，总共最多占用 5 个
+            pool_timeout=10,         # 拿不到连接最多等 10 秒
+            pool_use_lifo=True,      # LIFO (后进先出)，优先复用最近的连接
             future=True,
         )
         logger.info("storage: remote backend %s", url.split("@")[-1])
@@ -317,6 +320,35 @@ def _obs_to_msgs(script, partner_name, other_name):
             spk = partner_name if l.get("speaker") == "other" else other_name
             out.append({"speaker": spk, "text": l.get("text", "")})
     return out
+
+
+# 新增：实时保存阶段性数据，防止最后一步断线丢失
+def save_session_partial(sid):
+    try:
+        with get_conn() as conn:
+            conn.execute(
+                text("""
+                    UPDATE sessions SET
+                        shadow_profile = :sp, shadow_facets = :sf, scenario = :sc,
+                        obs1 = :o1, inter1 = :i1, role_assignment = :ra,
+                        obs2 = :o2, inter2 = :i2, memory_ball_ratings = :mb
+                    WHERE id = :id
+                """),
+                {
+                    "id": sid,
+                    "sp": json.dumps(st.session_state.get("shadow_profile"), ensure_ascii=False) if st.session_state.get("shadow_profile") else None,
+                    "sf": json.dumps(st.session_state.get("shadow_session", {}).get("facets", []), ensure_ascii=False) if st.session_state.get("shadow_session") else None,
+                    "sc": st.session_state.get("scenario"),
+                    "o1": json.dumps(st.session_state.get("obs1"), ensure_ascii=False) if st.session_state.get("obs1") else None,
+                    "i1": json.dumps(st.session_state.get("inter1"), ensure_ascii=False) if st.session_state.get("inter1") else None,
+                    "ra": json.dumps(st.session_state.get("role_assignment"), ensure_ascii=False) if st.session_state.get("role_assignment") else None,
+                    "o2": json.dumps(st.session_state.get("obs2"), ensure_ascii=False) if st.session_state.get("obs2") else None,
+                    "i2": json.dumps(st.session_state.get("inter2"), ensure_ascii=False) if st.session_state.get("inter2") else None,
+                    "mb": json.dumps(st.session_state.get("memory_ball_ratings"), ensure_ascii=False) if st.session_state.get("memory_ball_ratings") else None,
+                },
+            )
+    except Exception as e:
+        logger.warning("save_session_partial failed: %s", e)
 
 
 # ==================== Session State ====================
@@ -2121,6 +2153,7 @@ elif st.session_state.step == 2:
             st.session_state.obs1 = script
             st.session_state.inter1 = []
             log_messages_bulk(_sid(), 2, "obs1", _obs_to_msgs(script, partner_name, other_name))
+            save_session_partial(_sid())  # 实时落盘
         st.session_state.step = 3
         st.rerun()
 
@@ -2171,6 +2204,8 @@ elif st.session_state.step == 4:
         for r in replies:
             st.session_state.inter1.append({"role": r["speaker"], "content": r["text"]})
             log_message(_sid(), 4, "inter1_reply", r["speaker"], r["text"], {"round": rounds + 1})
+        
+        save_session_partial(_sid())  # 实时落盘
         st.rerun()
 
     if rounds >= 3:
@@ -2214,6 +2249,7 @@ elif st.session_state.step == 5:
                 st.session_state.obs2 = post
                 st.session_state.inter2 = []
                 log_messages_bulk(_sid(), 5, "obs2", _obs_to_msgs(post, partner_name, other_name))
+                save_session_partial(_sid())  # 实时落盘
             st.session_state.step = 6
             st.rerun()
         st.stop()
@@ -2259,6 +2295,7 @@ elif st.session_state.step == 5:
                 st.session_state.obs2 = post
                 st.session_state.inter2 = []
                 log_messages_bulk(_sid(), 5, "obs2", _obs_to_msgs(post, partner_name, other_name))
+                save_session_partial(_sid())  # 实时落盘
 
             st.session_state.step = 6
             st.rerun()
@@ -2311,6 +2348,8 @@ elif st.session_state.step == 7:
         for r in replies:
             st.session_state.inter2.append({"role": r["speaker"], "content": r["text"]})
             log_message(_sid(), 7, "inter2_reply", r["speaker"], r["text"], {"round": rounds + 1})
+        
+        save_session_partial(_sid())  # 实时落盘
         st.rerun()
 
     if rounds >= 3:
