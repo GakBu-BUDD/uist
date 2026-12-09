@@ -2216,14 +2216,13 @@ elif st.session_state.step == 1:
         st.session_state.step = 2
         st.rerun()
 
-# ============ Step 2: Scene selection ============
 # ============ Step 2: Scene assignment ============
 elif st.session_state.step == 2:
     partner_name, other_name = get_names(st.session_state.gender)
     st.markdown("### Your Assigned Scene")
     
-  
-    if not st.session_state.scenario:
+    # 【修改这里】：增加类型和合法性校验，如果不在 SCENARIOS 里，强制重新分配
+    if not st.session_state.scenario or str(st.session_state.scenario) not in SCENARIOS:
         st.session_state.scenario = assign_scene_balanced(st.session_state.gender)
     
     scene_key = st.session_state.scenario
