@@ -7,6 +7,7 @@ Immersive Social Experience v4 (Chinese)
 - 融入生产级数据存储（SQLAlchemy + 双后端支持 + 过程数据全量落盘）
 """
 
+import hashlib
 import streamlit as st
 import streamlit.components.v1 as components
 import json
@@ -244,6 +245,16 @@ def init_db():
         with get_conn() as conn:
             for ddl in _ddl_statements(engine):
                 conn.execute(text(ddl))
+            
+           
+            conn.execute(text("CREATE TABLE IF NOT EXISTS app_config (id INTEGER PRIMARY KEY, is_active BOOLEAN DEFAULT TRUE)"))
+            
+            
+            if engine.dialect.name == "postgresql":
+                conn.execute(text("INSERT INTO app_config (id, is_active) VALUES (1, TRUE) ON CONFLICT (id) DO NOTHING"))
+            else:
+                conn.execute(text("INSERT OR IGNORE INTO app_config (id, is_active) VALUES (1, 1)"))
+                
         logger.info("storage: db ready")
     except Exception:
         logger.exception("storage: init_db failed")
@@ -1917,10 +1928,61 @@ render();
     html = html.replace("__OTHER__", other_name)
     return html
 
+# ==================== 动态密码与门禁控制 ====================
+def get_daily_password():
+    """基于当前日期自动生成每日动态密码"""
+    secret_salt = "UIST_Social_Experience_2026" 
+    today_str = datetime.now().strftime("%Y%m%d")
+    raw_str = f"{secret_salt}_{today_str}"
+    hash_obj = hashlib.md5(raw_str.encode('utf-8'))
+    return hash_obj.hexdigest()[:6].upper()
+
+def check_access():
+    """检查系统是否开启，并校验密码"""
+    try:
+        with get_conn() as conn:
+            row = conn.execute(text("SELECT is_active FROM app_config WHERE id = 1")).fetchone()
+            is_active = bool(row[0]) if row else True
+    except Exception as e:
+        st.error(f"连接系统配置失败：{e}")
+        st.stop()
+
+    if not is_active:
+        st.markdown("---")
+        st.error("🔒 **系统维护中**\n\n实验当前已关闭，请稍后再试或联系招募人员。")
+        st.stop()
+
+    if st.session_state.get("authenticated"):
+        return True
+
+    st.title("🎮 沉浸式社交体验")
+    st.markdown("### 请输入访问密码")
+    st.caption("为了保护实验的独立性，实验每天更新一次访问密码。请向招募人员获取今日密码。")
+
+    with st.form("login_form"):
+        pwd_input = st.text_input("今日访问密码", type="password", placeholder="请输入 6 位字母/数字组合")
+        submit = st.form_submit_button("进入系统", type="primary", use_container_width=True)
+        
+        if submit:
+            correct_password = get_daily_password()
+            if pwd_input.strip().upper() == correct_password.upper():
+                st.session_state["authenticated"] = True
+                st.rerun()
+            else:
+                st.error("密码错误，请检查大小写或联系招募人员确认今日密码。")
+                
+    with st.expander("🔧 管理员入口"):
+        admin_pwd = st.text_input("输入管理员密码", type="password", key="admin_pwd_input")
+        if admin_pwd == "admin888":
+            st.success(f"今日访问密码是：**{get_daily_password()}**")
+            st.info("将上述密码发给招募人员即可。")
+            st.caption(f"系统开关状态：{'🟢 开启' if is_active else '🔴 关闭'}")
+            
+    st.stop()
 
 # ==================== Main Flow ====================
 init_db()
-st.title("🎮 沉浸式社交体验")
+check_access()
 
 # ============ Step -1: Basic info ============
 if st.session_state.step == -1:
