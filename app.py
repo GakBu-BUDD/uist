@@ -368,7 +368,7 @@ defaults = {
     "gender": "Male",
     "shadow_session": None,
     "shadow_profile": None,
-    "scenario": "group_project",
+    "scenario": "None",
     "obs1": None, "inter1": [],
     "role_assignment": None,
     "obs2": None, "inter2": [],
@@ -1980,6 +1980,38 @@ def check_access():
             
     st.stop()
 
+# ==================== 场景动态平衡分配 ====================
+def assign_scene_balanced(gender):
+    """根据性别动态分配最少使用的场景"""
+    if gender == "Male":
+        pool = ["group_project", "dorm_party"]
+    else:
+        pool = ["group_project", "dorm_party", "campus_club"]
+    
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                text("SELECT scenario, COUNT(*) FROM sessions WHERE gender = :g AND scenario IS NOT NULL GROUP BY scenario"), 
+                {"g": gender}
+            ).fetchall()
+            counts = {row[0]: row[1] for row in rows}
+    except Exception:
+        logger.warning("分配场景查询数据库失败，将使用纯随机")
+        counts = {}
+    
+    min_count = float('inf')
+    least_used_scenes = []
+    
+    for s in pool:
+        c = counts.get(s, 0)
+        if c < min_count:
+            min_count = c
+            least_used_scenes = [s]
+        elif c == min_count:
+            least_used_scenes.append(s)
+            
+    return random.choice(least_used_scenes)
+
 # ==================== Main Flow ====================
 init_db()
 check_access()
@@ -2184,28 +2216,22 @@ elif st.session_state.step == 1:
         st.session_state.step = 2
         st.rerun()
 
-# ============ Step 2: Scene selection ============
+# ============ Step 2: Scene assignment ============
 elif st.session_state.step == 2:
     partner_name, other_name = get_names(st.session_state.gender)
-    st.markdown("### 选择场景")
-    st.caption(f"{partner_name} 将会在下方的其中一个场景中和你一起。")
-
-    scene_options = ["小组作业", "准备派对"]
-    if st.session_state.gender == "Female":
-        scene_options.append("社团海报拍摄")
-
-    scene_choice = st.selectbox("选择一个场景", scene_options)
-    scene_key = (
-        "group_project" if scene_choice == "小组作业"
-        else ("dorm_party" if scene_choice == "准备派对" else "campus_club")
-    )
-    st.session_state.scenario = scene_key
-
+    st.markdown("### 为你分配的场景")
+    
+    if not st.session_state.scenario or str(st.session_state.scenario) not in SCENARIOS:
+        st.session_state.scenario = assign_scene_balanced(st.session_state.gender)
+    
+    scene_key = st.session_state.scenario
     scenario = SCENARIOS[scene_key]
-    st.info(f"**{scenario['title']}** · 任务：{', '.join(scenario['roles'])}")
+    
+    st.info(f"根据实验设计要求，你被分配到了：**{scenario['title']}**")
 
+    
     if st.button("进入场景 →", type="primary", use_container_width=True):
-        log_event(_sid(), 2, "scene_selected", {"scene": scene_key, "title": scenario["title"]})
+        log_event(_sid(), 2, "scene_assigned", {"scene": scene_key, "title": scenario["title"]})
         with st.spinner("场景加载中……"):
             script = generate_observation_script(
                 partner_name, other_name, scene_key,
@@ -2215,7 +2241,7 @@ elif st.session_state.step == 2:
             st.session_state.obs1 = script
             st.session_state.inter1 = []
             log_messages_bulk(_sid(), 2, "obs1", _obs_to_msgs(script, partner_name, other_name))
-            save_session_partial(_sid())  # 实时落盘
+            save_session_partial(_sid())
         st.session_state.step = 3
         st.rerun()
 
