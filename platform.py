@@ -7,6 +7,7 @@ Immersive Social Experience v4 (English)
 - 融入生产级数据存储（SQLAlchemy + 双后端支持 + 过程数据全量落盘）
 """
 
+import hashlib
 import streamlit as st
 import streamlit.components.v1 as components
 import json
@@ -244,6 +245,16 @@ def init_db():
         with get_conn() as conn:
             for ddl in _ddl_statements(engine):
                 conn.execute(text(ddl))
+            
+            
+            conn.execute(text("CREATE TABLE IF NOT EXISTS app_config (id INTEGER PRIMARY KEY, is_active BOOLEAN DEFAULT TRUE)"))
+            
+        
+            if engine.dialect.name == "postgresql":
+                conn.execute(text("INSERT INTO app_config (id, is_active) VALUES (1, TRUE) ON CONFLICT (id) DO NOTHING"))
+            else:
+                conn.execute(text("INSERT OR IGNORE INTO app_config (id, is_active) VALUES (1, 1)"))
+                
         logger.info("storage: db ready")
     except Exception:
         logger.exception("storage: init_db failed")
@@ -1917,10 +1928,61 @@ render();
     html = html.replace("__OTHER__", other_name)
     return html
 
+# ==================== 动态密码与门禁控制 ====================
+def get_daily_password():
+    """Generate dynamic daily password"""
+    secret_salt = "UIST_Social_Experience_2026" 
+    today_str = datetime.now().strftime("%Y%m%d")
+    raw_str = f"{secret_salt}_{today_str}"
+    hash_obj = hashlib.md5(raw_str.encode('utf-8'))
+    return hash_obj.hexdigest()[:6].upper()
+
+def check_access():
+    """Check if system is active and password is correct"""
+    try:
+        with get_conn() as conn:
+            row = conn.execute(text("SELECT is_active FROM app_config WHERE id = 1")).fetchone()
+            is_active = bool(row[0]) if row else True
+    except Exception as e:
+        st.error(f"System configuration connection failed: {e}")
+        st.stop()
+
+    if not is_active:
+        st.markdown("---")
+        st.error("🔒 **System Under Maintenance**\n\nThe experiment is currently closed. Please try again later or contact the recruiter.")
+        st.stop()
+
+    if st.session_state.get("authenticated"):
+        return True
+
+    st.title("🎮 Immersive Social Experience")
+    st.markdown("### Enter Access Password")
+    st.caption("To protect the integrity of the experiment, the access password is updated daily. Please get today's password from your recruiter.")
+
+    with st.form("login_form"):
+        pwd_input = st.text_input("Today's Access Password", type="password", placeholder="Enter 6 letters/numbers")
+        submit = st.form_submit_button("Enter System", type="primary", use_container_width=True)
+        
+        if submit:
+            correct_password = get_daily_password()
+            if pwd_input.strip().upper() == correct_password.upper():
+                st.session_state["authenticated"] = True
+                st.rerun()
+            else:
+                st.error("Incorrect password. Please check case or contact the recruiter.")
+                
+    with st.expander("🔧 Admin Portal"):
+        admin_pwd = st.text_input("Enter Admin Password", type="password", key="admin_pwd_input")
+        if admin_pwd == "admin888":
+            st.success(f"Today's Access Password is: **{get_daily_password()}**")
+            st.info("Send the password above to your recruiter.")
+            st.caption(f"System Status: {'🟢 ACTIVE' if is_active else '🔴 INACTIVE'}")
+            
+    st.stop()
 
 # ==================== Main Flow ====================
 init_db()
-st.title("🎮 Immersive Social Experience")
+check_access()
 
 # ============ Step -1: Basic info ============
 if st.session_state.step == -1:
